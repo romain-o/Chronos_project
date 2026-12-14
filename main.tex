@@ -1,0 +1,309 @@
+\documentclass[11pt,a4paper]{article}
+
+% ---------------------------------------------------------------- packages
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{microtype}
+\usepackage[colorlinks=true,allcolors=blue!50!black]{hyperref}
+
+\graphicspath{{figures/}}
+\setlist{nosep,leftmargin=1.4em}
+\titlespacing*{\section}{0pt}{1.0ex plus .3ex}{0.5ex}
+\titlespacing*{\subsection}{0pt}{0.8ex plus .2ex}{0.3ex}
+\titleformat{\paragraph}[runin]{\normalfont\normalsize\bfseries}{}{0pt}{}
+\titlespacing*{\paragraph}{0pt}{0.5ex}{0.6em}
+\setlength{\parskip}{0.25ex}
+
+% ---------------------------------------------------------------- placeholders
+% \todo{...}      : inline reminder, in red
+% \blank{h}{...}  : framed empty block of height h, to be replaced by your content.
+%                   The heights reserve the page budget: the report compiles to 6 pages as is.
+\newcommand{\todo}[1]{\textcolor{red!75!black}{[TODO: #1]}}
+\newcommand{\blank}[2]{%
+  \par\smallskip\noindent
+  \fcolorbox{black!35}{black!3}{%
+    \begin{minipage}[t][#1][t]{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}
+      \small\itshape\color{black!60}#2
+    \end{minipage}}%
+  \par\smallskip}
+
+\newcommand{\chronos}{\textsc{Chronos}}
+
+% ---------------------------------------------------------------- title
+\title{\vspace{-1.4cm}\textbf{Chronos: Learning the Language of Time Series}\\[0.3ex]
+}
+\author{Romain Lucas, Quentin Nguyen, Clément Gouy-Paillier, Wandrille Boivin\\[0.2ex]
+\small M2 IASD, Université Paris Dauphine-PSL }
+\date{\small December 2026}
+
+\begin{document}
+\maketitle
+\vspace{-1.6em}
+
+\begin{abstract}
+\noindent
+\chronos{} (Ansari et al., TMLR 2024) turns probabilistic time series forecasting into
+next-token prediction: values are scaled, quantized into 4094 uniform bins, and an unmodified T5 language model is trained on the resulting tokens with cross-entropy. This report summarises the method, discusses \todo{one sentence with the main experimental finding}
+\end{abstract}
+
+% ================================================================ 1
+\section{Introduction}
+
+Forecasting has long been split between local statistical models fitted per series (ETS,ARIMA) and global deep models trained per dataset (DeepAR, TFT~\cite{tft}, PatchTST~\cite{patchtst}). Both must be retrained for every new task. Following the success of LLMs, the paper asked whether a single pretrained model could forecast unseen series zero-shot, either by prompting an existing LLM with digits (LLMTime~\cite{llmtime}) or by pretraining a dedicated transformer with time-series-specific components such as patching, lags or continuous output heads (TimesFM~\cite{timesfm}, Moirai~\cite{moirai}).
+
+The claim of Chronos is that no time-series-specific architecture is needed : once real values are mapped to a finite vocabulary, an arbitrary language model trained from scratch on enough series is competitive with models trained on the target dataset. The paper is therefore both a method (a tokenizer and two data-augmentation schemes) and an empirical argument about what matters in forecasting.
+
+This report has three parts. Section~\ref{sec:summary} summarises the method and results of the paper.
+Section~\ref{sec:critique} discusses them critically and, in section~\ref{sec:theory}, derives quantitative predictions for the limits of the tokenizer that the paper only illustrates. Section~\ref{sec:exp} reports a small experimental study testing these predictions.
+
+
+
+
+\section{Summary of the paper}\label{sec:summary}
+
+\paragraph{Tokenization.}
+A series is split into a context $x_{1:C}$ of $C$ past observations and a horizon
+$x_{C+1:C+H}$ of $H$ values to predict. Each series is first mean-scaled,
+$\tilde x_i = x_i / s$, where the scale $s = \frac{1}{C}\sum_{i=1}^{C}|x_i|$ is the mean
+absolute value of the context, so that series of any unit fluctuate around $\pm 1$.
+The scaled values are then quantized into $B$ uniform bins with centres
+$c_1<\dots<c_B$ evenly spaced on $[-15,15]$ and edges $b_j$ halfway between consecutive centres:
+\begin{equation}
+  q(\tilde x) = j \ \text{ if } \ b_{j-1}\le \tilde x < b_j,
+  \qquad d(j) = c_j, \qquad b_j = \tfrac{1}{2}(c_j + c_{j+1}),
+  \label{eq:tok}
+\end{equation}
+with $b_0=-\infty$ and $b_B=+\infty$. The quantization map $q$ turns a real value into a bin index $j\in\{1,\dots,B\}$, the token seen by the model ; the dequantization map $d$ returns the bin centre, which is multiplied by $s$ to recover the original unit. Values beyond $\pm 15s$ are therefore clipped to the first or last bin.
+
+
+The vocabulary has 4096 entries ($B=4094$ bins plus PAD and EOS). No time index,
+frequency or calendar feature is given to the model : a series is represented only by a sequence of bin indices.
+
+\paragraph{Model and objective :}
+The token sequence is fed to a standard encoder - decoder T5~\cite{t5} (20M to 710M parameters, a GPT-2 variant is also tested) whose only modification is the size of the embedding tables. The model outputs a categorical distribution over bins and is trained with the usual cross-entropy,
+i.e. regression via classification. At inference, tokens are sampled autoregressively, dequantized with $d$ and multiplied by $s$.
+
+\paragraph{Data :}
+Public time series are scarce compared to text, so the training corpus (28 datasets, about 890K
+series) is extended in two ways. \emph{TSMixup} draws $k\le 3$ series from different datasets and
+takes a convex combination with Dirichlet weights. \emph{KernelSynth} samples synthetic series
+from Gaussian-process priors whose kernel is a random composition (sums and products of up to five
+terms) of linear, RBF, rational-quadratic, periodic and noise kernels. Models are trained on 10M
+TSMixup series and 1M synthetic ones, mixed 9:1, with context 512 and horizon 64.
+
+\paragraph{Results :}
+Evaluation covers 42 datasets: 15 whose training split was seen (Benchmark I, in-domain) and 27 never seen (Benchmark II, zero-shot). Probabilistic accuracy is measured by the weighted quantile
+loss (WQL) and point accuracy by MASE; each score is divided by that of Seasonal Naive and
+aggregated by geometric mean. Table~\ref{tab:results} gives the headline numbers. In-domain,
+\chronos{} clearly beats every baseline. Zero-shot, it beats local statistical models and other
+pretrained models, and is on par with the best deep models trained on each dataset. A short
+dataset-specific fine-tuning of the Small model puts it first overall.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}llcccc@{}}
+\toprule
+ & & \multicolumn{2}{c}{Benchmark I (in-domain)} & \multicolumn{2}{c}{Benchmark II (zero-shot)}\\
+\cmidrule(lr){3-4}\cmidrule(l){5-6}
+Type & Model & WQL & MASE & WQL & MASE\\
+\midrule
+Pretrained    & \chronos{}-T5 Large (710M)        & \textbf{0.564} & \textbf{0.695} & 0.645 & 0.823\\
+Pretrained    & \chronos{}-T5 Small (46M)         & 0.603 & 0.727 & 0.667 & 0.841\\
+Pretrained    & \chronos{}-T5 Small, fine-tuned   & --    & --    & \textbf{0.597} & \textbf{0.760}\\
+Pretrained    & Moirai-1.0-R Large                & 0.670 & 0.806 & 0.720 & 0.876\\
+Task-specific & PatchTST                          & 0.601 & 0.740 & 0.684 & 0.810\\
+Task-specific & TFT                               & 0.734 & 0.939 & 0.639 & 0.847\\
+Local         & SCUM (4 statistical models) & 1.060 & 0.940 & 0.728 & 0.838\\
+Local         & Seasonal Naive                    & 1.000 & 1.000 & 1.000 & 1.000\\
+\bottomrule
+\end{tabular}
+\caption{Aggregated relative scores reported in~\cite{chronos} (Figures 4--6; lower is better).
+Task-specific and local models are trained on each Benchmark~II dataset; \chronos{} is not.}
+\label{tab:results}
+\end{table}
+
+\noindent
+The ablations are instructive. Initialising from T5 weights pretrained on text gives no benefit
+over random initialisation. TSMixup and KernelSynth leave in-domain accuracy unchanged but improve
+zero-shot WQL from 0.735 to 0.667; about 10\% of synthetic data is best, and a model trained on
+synthetic data \emph{only} still reaches 0.772. Accuracy grows with model size and training length.
+
+% ================================================================ 3
+\section{Critical discussion}\label{sec:critique}
+
+\subsection{Strengths}
+
+The main improvement of the paper is to remove assumptions. By showing that an unmodified architecture with a simple tokenizer matches carefully designed forecasters, it shifts the question from
+architecture to data, and the KernelSynth result supports this result as structured synthetic priors alone already yield a usable forecaster. The evaluation is broad (42 datasets, about twenty baselines of
+three kinds, probabilistic and point metrics, three seeds), raw per-dataset scores are published, and code and weights are released. The authors are also honest about limits: Section~5.7 exhibits failure cases, and the changelog reports an off-by-one bug in bin decoding that had
+degraded the results of earlier versions.
+
+\subsection{What the evaluation does and does not show}
+
+\paragraph{``Zero-shot'' is weaker than it sounds.}
+Benchmark~II datasets are unseen, but not out-of-distribution: M4 Daily, Hourly, Monthly and Weekly are in the training corpus while M4 Quarterly and Yearly are ``zero-shot''; likewise several electricity and transport datasets sit on both sides. The authors acknowledge (footnote~5) that training and zero-shot datasets are not separatedin time, so the model may have seen the same calendar periods it is later asked to forecast. The benchmark measures transfer across datasets of familiar domains, not to new kinds of dynamics.
+
+\paragraph{Parity, not dominance, and against untuned baselines.}
+On Benchmark~II the best \chronos{} model is behind TFT on WQL and behind PatchTST on MASE
+(Table~\ref{tab:results}). More strikingly, SCUM, a plain average of four classical statistical models~\cite{scum}, reaches a MASE of 0.838, better than \chronos{} Small and Mini, and obtains the best average MASE rank of all methods (8.20 against 8.48 for \chronos{} Large). The 710M-parameter model thus buys little over a CPU ensemble for point forecasts; its advantage is in probabilistic accuracy and in-domain. In addition, all deep baselines run with library default hyperparameters, without tuning, and a method that fails on a dataset is assigned the Seasonal Naive score. Both choices favour the model that needs no training.
+
+\paragraph{Noisy probabilistic scores.}
+Quantiles at levels 0.1 to 0.9 are estimated from 20 samples, so the tail quantiles rest on about two samples each. WQL is also scale-dependent, which the authors invoke to explain why it degrades when the vocabulary grows while MASE improves.
+
+\paragraph{Anecdotal qualitative analysis.}
+Each claim of Section~5.7 (noise, trend, seasonality, AR processes) rests on a single series. For AR(1) and AR(2), \chronos{} is in fact worse than a fitted AR model; the conclusion that it ``recognises fundamental patterns'' would need many realisations and a varying context length.
+
+\paragraph{How much ``language'' is there ?}
+The framing suggests a transfer from language modelling, but the evidence points the other way : text-pretrained weights do not help, and what makes the model work (mean scaling, binning, TSMixup, GP priors) is specific to time series. Conversely, treating bins as unordered classes discards the metric structure of $\mathbb{R}$: the loss does not know that bin $j$ is closer to $j+1$ than to $j+100$, as the authors note when discussing ordinal and distance-aware losses~\cite{farebrother}. The model is univariate, ignores covariates, and needs $H$ sequential decoding steps for each of its 20 sample paths.
+
+\paragraph{Hindsight.}
+The authors' later models drop exactly these choices. Chronos-Bolt~\cite{bolt} keeps the T5 backbone but encodes \emph{patches} of real values and directly outputs multi-step quantiles, reported as up to $250\times$ faster and more accurate than the original models; Chronos-2~\cite{chronos2} keeps patches and a quantile loss and adds multivariate and covariate inputs. The lasting contribution of the paper is therefore less ``time series as a language'' than the pretraining recipe: a large heterogeneous corpus plus synthetic priors.
+
+\textcolor{red}{le reste est à relire}
+
+\subsection{A closer look at the tokenizer}\label{sec:theory}
+
+The tokenizer is the only new component, and its limits are stated in the paper (Section~5.7,
+Figure~16) but only illustrated on six series. They can be made quantitative. After scaling, the
+representable values form a uniform grid of step $\Delta = 30/(B-1)\approx 7.3\times10^{-3}$ on
+$[-15,15]$. In the original units, the model can only output values in $[-15s,\,15s]$, with
+resolution $\Delta s$. A single scalar $s$, the first absolute moment of the context, thus sets
+both the range and the resolution, whereas the range one needs is governed by $\max_i|x_i|$ and
+the resolution one needs by the size of the fluctuations.
+
+\paragraph{P1: loss of precision.}
+Let $x_t = \mu + A\sin(\omega t)$ with $\mu\ge A>0$. Then $s\simeq\mu$ and the signal spans about
+$2A/(\Delta\mu)$ bins. A uniform quantizer of step $\Delta\mu$ has mean absolute error
+$\Delta\mu/4$, so even a perfect model incurs
+\begin{equation}
+  \frac{\mathrm{MAE}}{A}\;\gtrsim\;\frac{\Delta}{4}\,\frac{\mu}{A},
+  \qquad\text{and the series collapses to a single token when}\quad
+  \frac{\mu}{A}\gtrsim\frac{2}{\Delta}\approx 273 .
+  \label{eq:p1}
+\end{equation}
+For $\mu/A=50$, the hardest case shown in the paper, only five to six levels remain. The relevant
+dimensionless number is the inverse coefficient of variation $\mu/\sigma$.
+
+\paragraph{P2: overflow.}
+Let $x_t=1$ every $n$ steps and $0$ otherwise. Then $s=1/n$ and the largest representable value is
+$15/n$: a spike can be represented if and only if $n\le 15$, and is otherwise clipped to
+\begin{equation}
+  \hat x_{\max} = \min\!\left(1,\ 15/n\right).
+  \label{eq:p2}
+\end{equation}
+This matches the paper's Figure~16a, where $n=10$ is forecast correctly and $n=20,50$ are not. The
+relevant number is now the crest factor $\max|x|/\mathrm{mean}|x|$.
+
+\paragraph{P3: the suggested remedy fixes one mode only.}
+The paper suggests standardising such series, $x' = (x-m)/\sigma$, before tokenization, without
+testing it. For P1 this removes the dependence on $\mu$ entirely: $\mathrm{MAE}/A$ becomes a
+constant of order $10^{-3}$. For P2, however, the standardised spike train has
+$\mathrm{mean}|x'|\simeq 2/\sqrt{n}$ and peaks at $\simeq\sqrt{n}$, so the spike is representable
+only for $n\lesssim 30$: standardisation merely doubles the overflow threshold, and it no longer
+maps zeros to a fixed token.
+
+\medskip\noindent
+Equations~\eqref{eq:p1}--\eqref{eq:p2} are lower bounds that hold for \emph{any} model using this
+tokenizer. Whether the pretrained models reach these bounds, or fail earlier because such regimes
+are rare in training, is an empirical question.
+
+% ================================================================ 4
+\section{Experimental study}\label{sec:exp}
+
+% ---- Everything in this section is left blank on purpose. Replace each \blank{..}{..} block.
+% ---- The block heights reserve the space: the document fits in 6 pages as it stands.
+
+\subsection{Setup}
+\blank{4.6cm}{To complete. Suggested content: reimplementation of the tokenizer and check against
+the official one; the two families of synthetic series (sine + offset, sparse spikes) and the
+swept parameters; context and horizon lengths; models evaluated; metrics; number of repetitions;
+hardware and run time.}
+
+\subsection{Results}
+\blank{11.5cm}{To complete. Suggested content: Figure 1 (precision: MAE/A against $\mu/A$,
+tokenizer bound, models, with and without standardisation) and Figure 2 (overflow: recovered
+spike height against $n$).}
+% Example, once the curves with the models are in figures/ :
+% \begin{figure}[h]\centering
+%   \includegraphics[width=.49\linewidth]{fig_sinus.png}\hfill
+%   \includegraphics[width=.49\linewidth]{fig_pics.png}
+%   \caption{...}\label{fig:results}
+% \end{figure}
+
+\subsection{Discussion}
+\blank{4.6cm}{To complete. Suggested content: are P1, P2 and P3 confirmed? Do the models sit on the
+tokenizer bound or fail earlier? Effect of model size. Limits of this study (synthetic series
+only, small models, single period).}
+
+% ================================================================ 5
+\section{Conclusion}
+
+\chronos{} shows convincingly that a generic sequence model, trained on a large and diverse corpus
+enriched with synthetic priors, forecasts unseen series about as well as models trained for them.
+The evidence for the stronger reading, that forecasting is ``just'' language modelling, is
+thinner: zero-shot datasets are close to the training distribution, a small statistical ensemble
+matches the point accuracy, and the tokenizer imposes hard, predictable limits on which series
+can be represented at all. \todo{one or two sentences on what the experiments add.}
+That the authors' subsequent models abandon value-level tokens for patches and quantile
+regression suggests that the data recipe, not the tokenizer, was the durable idea.
+
+% ================================================================ AI
+\section*{Disclosure of AI use}
+% Adapt this statement so that it describes exactly what you did.
+A generative AI assistant (Claude, Anthropic) was used at three stages of this work:
+(i) to discuss the paper and choose the experimental question;
+(ii) to write the code of the experiment (the tokenizer reimplementation, the synthetic
+generators and the evaluation and plotting script);
+(iii) to draft Sections~1--3 and~5 of this report from the paper.
+\todo{state what you verified, rewrote and ran yourself, e.g.\ the derivations of
+Section~3.3, the numbers of Table~1 against the paper, the runs and the analysis of Section~4.}
+
+% ================================================================ refs
+{\small
+\begin{thebibliography}{99}
+\setlength{\itemsep}{0pt}
+\bibitem{chronos} A.~F. Ansari, L.~Stella, C.~Turkmen et al.
+  Chronos: Learning the language of time series. \emph{TMLR}, 2024. arXiv:2403.07815.
+\bibitem{chronos2} A.~F. Ansari, O.~Shchur, J.~K\"uken et al.
+  Chronos-2: From univariate to universal forecasting. arXiv:2510.15821, 2025.
+\bibitem{bolt} Amazon Science / AutoGluon. Chronos-Bolt model card, 2024.
+  \url{https://huggingface.co/amazon/chronos-bolt-base}.
+\bibitem{timesfm} A.~Das, W.~Kong, R.~Sen, Y.~Zhou.
+  A decoder-only foundation model for time-series forecasting. arXiv:2310.10688, 2023.
+\bibitem{farebrother} J.~Farebrother, J.~Orbay, Q.~Vuong et al.
+  Stop regressing: Training value functions via classification for scalable deep RL. arXiv:2403.03950, 2024.
+\bibitem{llmtime} N.~Gruver, M.~Finzi, S.~Qiu, A.~G. Wilson.
+  Large language models are zero-shot time series forecasters. \emph{NeurIPS}, 2023.
+\bibitem{tft} B.~Lim, S.~\"O. Ar{\i}k, N.~Loeff, T.~Pfister.
+  Temporal fusion transformers for interpretable multi-horizon time series forecasting. \emph{Int.\ J.\ Forecasting}, 2021.
+\bibitem{patchtst} Y.~Nie, N.~H. Nguyen, P.~Sinthong, J.~Kalagnanam.
+  A time series is worth 64 words: Long-term forecasting with transformers. \emph{ICLR}, 2023.
+\bibitem{scum} F.~Petropoulos, I.~Svetunkov.
+  A simple combination of univariate models. \emph{Int.\ J.\ Forecasting}, 36(1), 2020.
+\bibitem{t5} C.~Raffel, N.~Shazeer, A.~Roberts et al.
+  Exploring the limits of transfer learning with a unified text-to-text transformer. \emph{JMLR}, 2020.
+\bibitem{moirai} G.~Woo, C.~Liu, A.~Kumar et al.
+  Unified training of universal time series forecasting transformers. arXiv:2402.02592, 2024.
+\end{thebibliography}
+}
+
+\end{document}
+
+\author{Clement Gouy}
+\date{December 2026}
+
+\begin{document}
+
+\maketitle
+
+\section{Introduction}
+
+\end{document}
