@@ -1,0 +1,319 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tikz}
+
+% --- Theme & Colors ---
+\usetheme{Madrid}
+\usecolortheme{default}
+
+\definecolor{NavyPrimary}{HTML}{1B365D}
+\definecolor{TealAccent}{HTML}{008080}
+\definecolor{LightBg}{HTML}{F4F6F9}
+\definecolor{AlertRed}{HTML}{B22222}
+
+\setbeamercolor{structure}{fg=NavyPrimary}
+\setbeamercolor{palette primary}{bg=NavyPrimary,fg=white}
+\setbeamercolor{palette secondary}{bg=TealAccent,fg=white}
+\setbeamercolor{palette tertiary}{bg=NavyPrimary!85!black,fg=white}
+\setbeamercolor{frametitle}{bg=NavyPrimary,fg=white}
+\setbeamercolor{block title}{bg=NavyPrimary,fg=white}
+\setbeamercolor{block body}{bg=LightBg,fg=black}
+\setbeamercolor{block title alerted}{bg=AlertRed,fg=white}
+\setbeamercolor{block body alerted}{bg=AlertRed!6,fg=black}
+\setbeamercolor{block title example}{bg=TealAccent,fg=white}
+\setbeamercolor{block body example}{bg=TealAccent!6,fg=black}
+
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{blocks}[rounded][shadow=false]
+
+% Automatic section divider slide
+\AtBeginSection[]{
+  \begin{frame}[plain]
+    \begin{tikzpicture}[remember picture,overlay]
+      \fill[NavyPrimary] (current page.south west) rectangle (current page.north east);
+      \fill[TealAccent] (current page.south west) rectangle ([xshift=0.35cm]current page.north west);
+    \end{tikzpicture}
+    \vfill
+    \begin{center}
+      {\color{TealAccent!60!white}\large\bfseries PART \thesection}\\[0.6em]
+      {\color{white}\LARGE\bfseries \insertsectionhead}\\[1em]
+      {\color{white!75!gray}\small \insertsubsectionhead}
+    \end{center}
+    \vfill
+  \end{frame}
+}
+
+% --- Metadata ---
+\title[Chronos (TMLR 2024)]{Chronos: Learning the Language of Time Series}
+\subtitle{Critical Analysis and Experimental Study — Ansari et al. (AWS AI Labs, 2024)}
+\author[Group of 4]{Wandrille Boivin, Clément Gouy, Romain Lucas \& Quentin Nguyen}
+\institute[LLM Course]{Course Project — LLM \\ \small Oral Presentation}
+\date{\today}
+
+\begin{document}
+
+% ==============================================================================
+% TITLE SLIDE (Outside the 10-content-slide count)
+% ==============================================================================
+\begin{frame}[plain]
+  \titlepage
+  \begin{center}
+  
+    \textcolor{NavyPrimary}{\textbf{P1}} Motivation \& Architecture $\cdot$
+    \textcolor{TealAccent}{\textbf{P2}} Data \& Protocol $\cdot$
+    \textcolor{NavyPrimary}{\textbf{P3}} Results \& Critique $\cdot$
+    \textcolor{TealAccent}{\textbf{P4}} Python Experiments
+  \end{center}
+\end{frame}
+
+% ==============================================================================
+% PART 1 — PRESENTER 1 (2 content slides)
+% ==============================================================================
+\section[Motivation \& Architecture]{Motivation \& The Chronos Paradigm}
+
+% Slide 1
+\begin{frame}{1.1 The Time Series Challenge and the Chronos Idea}
+  \begin{columns}[T]
+    \column{0.50\textwidth}
+    \begin{block}{Limitations of Existing Approaches}
+      \begin{itemize}
+        \item \textbf{Local statistical models} (ARIMA, ETS, Theta): fitted per series independently; no cross-domain transfer.
+        \item \textbf{Task-specific deep models} (DeepAR, PatchTST, TFT): trained separately on each dataset.
+        \item \textbf{LLM prompting/fine-tuning} (LLMTime, Time-LLM): relies on massive LLMs (GPT-3, Llama 2) or per-task tuning.
+      \end{itemize}
+    \end{block}
+
+    \column{0.47\textwidth}
+    \begin{exampleblock}{Chronos's Minimalist Hypothesis}
+      \emph{``Shouldn't good language models just work on time series?''}
+      \begin{itemize}
+        \item No architectural changes (standard T5 / GPT-2).
+        \item No time or frequency features (day-of-week, lags ignored).
+        \item \textbf{Regression via classification} over a finite discrete vocabulary $\mathcal{V}_{ts}$.
+      \end{itemize}
+    \end{exampleblock}
+  \end{columns}
+
+  \vspace{0.4em}
+  \begin{alertblock}{Core Goal}
+    Build a lightweight, unified \textbf{zero-shot probabilistic foundation model} (20M--710M parameters) that forecasts unseen time series out of the box.
+  \end{alertblock}
+\end{frame}
+
+% Slide 2
+\begin{frame}{1.2 Pipeline: Scaling, Quantization \& Training}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \textbf{1. Tokenization (Mean Scaling + Binning)}
+    \begin{itemize}
+      \item Normalize each series by the mean absolute value of its historical context $x_{1:C}$:
+      \[
+        \tilde{x}_i = \frac{x_i}{s}, \qquad s = \frac{1}{C}\sum_{j=1}^{C} |x_j|
+      \]
+      \small(preserves semantic zeros, e.g., zero sales).
+      \item \normalsize Uniform quantization into $B = 4094$ bin centers on $[-15, +15]$, plus \texttt{PAD} and \texttt{EOS} ($|\mathcal{V}_{ts}| = 4096$).
+    \end{itemize}
+
+    \column{0.49\textwidth}
+    \textbf{2. Training \& Probabilistic Inference}
+    \begin{itemize}
+      \item \textbf{Objective}: Categorical Cross-Entropy over horizon $H=64$:
+      {\scriptsize
+      \[
+        \ell(\theta) = -\sum_{h=1}^{H+1}\sum_{i=1}^{|\mathcal{V}_{ts}|} \mathbf{1}(z_{C+h+1}=i)\log p_\theta(z_{C+h+1}=i \mid z_{1:C+h})
+      \]}
+      \item \textbf{Inference}: Autoregressive sampling of $20$ trajectories, then dequantization $d(j)=c_j$ and unscaling ($\times s$).
+      \item \textbf{Benefit}: Learns arbitrary (even multimodal) predictive distributions.
+    \end{itemize}
+  \end{columns}
+\end{frame}
+
+% ==============================================================================
+% PART 2 — PRESENTER 2 (2 content slides)
+% ==============================================================================
+\section[Data \& Protocol]{Data Augmentation \& Experimental Protocol}
+
+% Slide 3
+\begin{frame}{2.1 Overcoming Data Scarcity: TSMixup \& KernelSynth}
+  \begin{block}{Real-World Training Corpus}
+    28 public training datasets ($\sim$890,000 univariate series, $\sim$84B observations) across energy, transport, finance, healthcare, web, and weather.
+  \end{block}
+
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{exampleblock}{TSMixup (Algorithm 1)}
+      \begin{itemize}
+        \item Samples $k \sim \mathcal{U}\{1, 3\}$ scaled series of length $l \in [128, 2048]$ from different datasets.
+        \item Convex combination: $\tilde{x}^{\text{mix}} = \sum_{i=1}^k \lambda_i \tilde{x}^{(i)}$, with $\lambda \sim \text{Dir}(1.5)$.
+        \item \textbf{10M} augmented series generated (original series included with probability $1/3$).
+      \end{itemize}
+    \end{exampleblock}
+
+    \column{0.48\textwidth}
+    \begin{exampleblock}{KernelSynth (Algorithm 2)}
+      \begin{itemize}
+        \item Samples $j \sim \mathcal{U}\{1, 5\}$ GP kernels (Constant, White, Linear, RBF, RQ, Periodic).
+        \item Composes via random $+$ or $\times$: $\kappa^*(t,t') = \kappa_1 \star \dots \star \kappa_j$.
+        \item Draws $\mathbf{x} \sim \mathcal{GP}(0, \kappa^*)$ (\textbf{1M} synthetic series, mixed at a $9:1$ real-to-synthetic ratio).
+      \end{itemize}
+    \end{exampleblock}
+  \end{columns}
+\end{frame}
+
+% Slide 4
+\begin{frame}{2.2 Evaluation Protocol on 42 Datasets}
+  \begin{columns}[T]
+    \column{0.52\textwidth}
+    \textbf{Strict In-Domain vs. Zero-Shot Split}
+    \begin{itemize}
+      \item \textbf{Pretraining-only}: 13 datasets ($\sim$796k series).
+      \item \textbf{Benchmark I (In-Domain)}: 15 datasets seen during training (evaluated on held-out last $H$ steps).
+      \item \textbf{Benchmark II (Zero-Shot)}: 27 datasets \emph{never seen} by Chronos (new domains \& frequencies).
+    \end{itemize}
+    \vspace{0.3em}
+    \textbf{Models}: Chronos-T5 Mini (20M), Small (46M), Base (200M), Large (710M) + Chronos-GPT2 (90M). \\
+    \small Trained for 200k steps (AdamW, batch size 256, 8$\times$A100 GPUs).
+
+    \column{0.45\textwidth}
+    \begin{block}{Metrics \& Aggregation}
+      \begin{itemize}
+        \item \textbf{WQL} (\emph{Weighted Quantile Loss}, 9 quantiles $0.1\dots 0.9$): probabilistic forecast quality.
+        \item \textbf{MASE} (\emph{Mean Absolute Scaled Error} on median): scale-invariant point accuracy.
+        \item \textbf{Aggregation}: geometric mean of relative scores vs. \emph{Seasonal Naive} (Fleming \& Wallace, 1986).
+      \end{itemize}
+    \end{block}
+  \end{columns}
+\end{frame}
+
+% ==============================================================================
+% PART 3 — PRESENTER 3 (3 content slides)
+% ==============================================================================
+\section[Results \& Critique]{Main Results \& Critical Discussion}
+
+% Slide 5
+\begin{frame}{3.1 Main Results: In-Domain \& Zero-Shot Performance}
+  \begin{figure}
+    \centering
+    \includegraphics[width=0.80\textwidth]{experiment_outputs/fig_paper_benchmark.pdf}
+  \end{figure}
+  \vspace{-0.4em}
+  \small
+  \begin{itemize}
+    \item \textbf{Benchmark I (In-Domain, 15 datasets)}: \textbf{Chronos-T5 Base \& Large} rank 1st overall (WQL $0.564$, MASE $0.695$), beating all local, task-specific, and pretrained baselines.
+    \item \textbf{Benchmark II (Zero-Shot, 27 datasets)}: Chronos ranks \textbf{2nd--4th} in WQL and \textbf{2nd} in MASE without seeing the datasets; fine-tuning Small (1000 steps) reaches \textbf{1st place overall}.
+  \end{itemize}
+\end{frame}
+
+% Slide 6
+\begin{frame}{3.2 Ablation Studies: What Actually Matters}
+  \begin{table}[h]
+    \centering
+    \small
+    \begin{tabular}{lp{8.8cm}}
+      \toprule
+      \textbf{Design Choice} & \textbf{Empirical Finding in the Paper (Section 5.6)} \\
+      \midrule
+      \textbf{Model Size} & Monotonic improvement from 20M to 710M (lower loss + better In-Domain and Zero-Shot scores). \\
+      \textbf{LLM Initialization} & \textbf{Surprising:} initializing with C4-pretrained T5 text weights offers no gain over random initialization. \\
+      \textbf{TSMixup} & Clear zero-shot accuracy boost from increased pattern diversity. \\
+      \textbf{KernelSynth} & Optimal around \textbf{10\%} synthetic ratio; 100\% synthetic already outperforms ForecastPFN. \\
+      \textbf{Context \& Vocab.} & Performance improves up to $C=1024$; $B=4094$ balances precision vs. bin sparsity. \\
+      \bottomrule
+    \end{tabular}
+  \end{table}
+\end{frame}
+
+% Slide 7
+\begin{frame}{3.3 Critical Discussion: Strengths \& Limitations}
+  \begin{columns}[T]
+    \column{0.48\textwidth}
+    \begin{exampleblock}{Key Strengths}
+      \begin{itemize}
+        \item \textbf{Architectural simplicity}: directly leverages LLM tooling (T5, KV-caching, quantization, FlashAttention).
+        \item \textbf{No per-task pipelines}: single inference-only model across frequencies and horizons.
+        \item \textbf{Natively probabilistic}: calibrated intervals and multimodal distributions (Fig. 15).
+      \end{itemize}
+    \end{exampleblock}
+
+    \column{0.48\textwidth}
+    \begin{alertblock}{Identified Limitations}
+      \begin{itemize}
+        \item \textbf{Distance-agnostic Cross-Entropy}: treats bin $i$ and $i+1$ as unrelated classes.
+        \item \textbf{Bounded range $[-15s, 15s]$}: overflow on sparse spikes, precision loss on large offsets, under-prediction of exponential trends.
+        \item \textbf{Slow inference}: 20 autoregressive rollouts ($\sim$10$\times$--100$\times$ slower than DLinear/PatchTST).
+        \item \textbf{Univariate only}: ignores exogenous covariates.
+      \end{itemize}
+    \end{alertblock}
+  \end{columns}
+\end{frame}
+
+% ==============================================================================
+% PART 4 — PRESENTER 4 (3 content slides)
+% ==============================================================================
+\section[Python Experiments]{Python Experiments: Limits \& Extension}
+
+% Slide 8
+\begin{frame}{4.1 Experiment A: Mean Scaling Limits \& Standardization Fix}
+  \textbf{Setup}: Exact Chronos tokenizer ($B=4094$, $[-15, 15]$) comparing \emph{Mean Scaling} ($m=0, s=\overline{|x|}$) vs. \emph{Standard Scaling} ($m=\bar{x}, s=\sigma$).
+
+  \vspace{0.3em}
+  \begin{figure}
+    \centering
+    \includegraphics[width=0.96\textwidth]{experiment_outputs/fig1_tokenization_limits.pdf}
+  \end{figure}
+
+  \small
+  \textbf{Measured Results:}
+  \begin{itemize}
+    \item \textbf{Shifted Sine ($\mu=100$)}: Mean Scaling MAE jumps from $0.00107$ ($\mu=0$) to $\mathbf{0.17744}$ ($\times 165$), vs. $\mathbf{0.00133}$ constant with Standard Scaling.
+    \item \textbf{Sparse Spikes ($n > 15$)}: $s = 1/n \Rightarrow$ unit spikes exceed $15s$: \textbf{5.0\% overflow} at $n=20$ (clipped at $0.75$).
+  \end{itemize}
+\end{frame}
+
+% Slide 9
+\begin{frame}{4.2 Experiment B: KernelSynth + Mini-Chronos (CE vs. HL-Gauss)}
+  \textbf{Goal}: Test the paper's Sec. 3.2 \& 5.7 hypothesis — replacing Cross-Entropy (CE) with distance-aware Gaussian Label Smoothing (\textbf{HL-Gauss}, Farebrother et al. 2024, $\sigma=0.75$ bins) on a causal Transformer trained on 1,600 \emph{KernelSynth+TSMixup} series ($B=256$, $C=64, H=24$).
+
+  \vspace{0.15em}
+  \begin{figure}
+    \centering
+    \includegraphics[width=0.84\textwidth]{experiment_outputs/fig3_ce_vs_hlgauss_metrics.pdf}
+  \end{figure}
+
+  \small
+  \textbf{Key Finding:} With calibrated smoothing ($\sigma=0.75$), \textbf{HL-Gauss} outperforms both CE and Naive on \textbf{AR(3)} (MASE $0.994$ vs. $1.028$ / $1.331$) and \textbf{Trend+Seasonal} ($1.254$ vs. $1.276$ / $1.257$), and improves WQL on both.
+\end{frame}
+
+% Slide 10
+\begin{frame}{4.3 Probabilistic Forecasts \& Overall Conclusion}
+  \begin{columns}[T]
+    \column{0.56\textwidth}
+    \begin{figure}
+      \centering
+      \includegraphics[width=0.96\textwidth]{experiment_outputs/fig4_forecast_examples.pdf}
+    \end{figure}
+
+    \column{0.42\textwidth}
+    \small
+    \begin{block}{Qualitative Observations}
+      \begin{itemize}
+        \item On \textbf{Trend+Seasonal}, \textbf{DampedOsc}, and \textbf{AR(3)}, 80\% prediction intervals (20 sampled paths) bracket the ground truth.
+        \item Confirms that a small Transformer learns coherent predictive distributions, though fine-grained trends require larger scale (Fig. 13 in paper).
+      \end{itemize}
+    \end{block}
+    \begin{exampleblock}{Takeaways}
+      \begin{itemize}
+        \item Proves standard LLMs on quantized series form strong \textbf{zero-shot forecasters}.
+        \item Open directions: calibrated ordinal losses (HL-Gauss), longer contexts, covariates (Chronos-2 / Chronos-Bolt).
+      \end{itemize}
+    \end{exampleblock}
+  \end{columns}
+\end{frame}
+
+\end{document}
